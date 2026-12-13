@@ -72,7 +72,7 @@ MAX_UPLOAD = 25 * 1024 * 1024
 STUB = os.getenv("PRINT3D_STUB", "0").lower() in ("1", "true", "yes")   # test mode: no AI model
 SKETCH_PROMPT = os.getenv(
     "PRINT3D_SKETCH_PROMPT",
-    "full body character figure, fully clothed, clean colors, soft studio shading, 3d render, plain white background")
+    "full body character figure, clean colors, soft studio shading, 3d render, plain white background")
 STATE_PATH = os.path.join(os.path.dirname(OUT_DIR.rstrip("/")) or "/app/data", "jobs.json")
 CONFIG_PATH = os.path.join(os.path.dirname(OUT_DIR.rstrip("/")) or "/app/data", "config.json")
 os.makedirs(OUT_DIR, exist_ok=True)
