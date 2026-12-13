@@ -1,0 +1,75 @@
+{
+  "schema_version": "1.0",
+  "name": "3dprint",
+  "display_name": "3D Print (picture / sketch to STL, CPU)",
+  "version": "1.0.0",
+  "author": "SugaredHat15159",
+  "description": "Turn a picture or sketch (your clipboard, or one uploaded on the dashboard) into a printable STL on the server with Hunyuan3D-2mini on CPU. The STL lands on the PC that asked.",
+  "skill_topic": "3dprint",
+  "service": {
+    "container_name": "jay-3dprint-addon",
+    "build_context": "./addons/3dprint",
+    "network_mode": "host",
+    "env_file": "./addons/3dprint/.env",
+    "environment": {
+      "MQTT_HOST": "127.0.0.1",
+      "MQTT_PORT": "1883",
+      "PRINT3D_HTTP_PORT": "8139",
+      "PRINT3D_HOST_ADDR": "100.119.255.57",
+      "PRINT3D_THREADS": "6",
+      "PRINT3D_NICE": "15",
+      "PRINT3D_OUT_DIR": "/app/data/out",
+      "IMAGEGEN_BASE": "http://127.0.0.1:8137",
+      "DEFAULT_PC": "laptop"
+    },
+    "volumes": [
+      "3dprint_data:/app/data",
+      "3dprint_models:/root/.cache"
+    ]
+  },
+  "intents": [
+    {
+      "intent": "print3d_cancel",
+      "patterns": [
+        "\\b(?:cancel|stop|abort|kill)\\s+(?:my\\s+|the\\s+|that\\s+|this\\s+)?(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\b"
+      ],
+      "data_from_groups": []
+    },
+    {
+      "intent": "print3d_status",
+      "patterns": [
+        "\\b(?:how'?s|how\\s+is|how\\s+are|is|are|check\\s+on|status\\s+of)\\s+(?:my\\s+|the\\s+|that\\s+)?(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\b",
+        "\\b(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\s+(?:done|ready|finished)\\b",
+        "\\bhow\\s+long\\s+(?:until|till|on|for)\\s+(?:my\\s+|the\\s+)?(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\b"
+      ],
+      "data_from_groups": []
+    },
+    {
+      "intent": "print3d_resend",
+      "patterns": [
+        "\\b(?:send|open|show|give)\\s+(?:me\\s+)?(?:my\\s+|the\\s+)?last\\s+(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\b(?:\\s+(?:to|on|onto)\\s+(?:my\\s+|the\\s+)?(?P<machine>[\\w-]+))?"
+      ],
+      "data_from_groups": [
+        "machine"
+      ]
+    },
+    {
+      "intent": "print3d_clipboard",
+      "patterns": [
+        "\\b(?:turn|make|convert|change|transform)\\s+(?:my\\s+|the\\s+|this\\s+|that\\s+)?(?:clipboard|picture|image|photo|drawing|sketch|doodle|screenshot|pic)\\s+(?:into|to|in\\s+to)\\s+(?:an?\\s+)?(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\b",
+        "\\b(?:make|create|generate|build|give)\\s+(?:me\\s+)?(?:an?\\s+)?(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\s+(?:of|from|out\\s+of|with)\\s+(?:my\\s+|the\\s+|this\\s+|that\\s+)?(?:clipboard|picture|image|photo|drawing|sketch|doodle|screenshot|pic)\\b",
+        "\\b(?:3[\\s-]?d|three[\\s-]?d)\\s*print\\s+(?:my\\s+|the\\s+|this\\s+|that\\s+)?(?:clipboard|picture|image|photo|drawing|sketch|doodle|screenshot|pic)\\b",
+        "\\b(?:clipboard|sketch|drawing|picture)\\s+(?:to|into)\\s+(?:an?\\s+)?(?:s\\.?\\s?t\\.?\\s?l|(?:3[\\s-]?d|three[\\s-]?d)\\s*(?:models?|prints?|printables?|files?|objects?)|printable(?:\\s+models?)?)\\b"
+      ],
+      "data_from_groups": []
+    }
+  ],
+  "voice_examples": [
+    "turn my clipboard into an STL",
+    "make a 3D model from my sketch, 15 centimetres tall",
+    "3D print my clipboard",
+    "how's my 3D model",
+    "cancel the 3D model",
+    "send me the last STL"
+  ]
+}
