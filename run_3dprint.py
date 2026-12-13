@@ -22,6 +22,8 @@ HTTP (PRINT3D_HTTP_PORT, default 8139):
   GET  /jobs                   recent jobs
   GET  /jobs/<id>              one job
   POST /jobs/<id>/cancel
+  POST /jobs/<id>/delete       remove a finished job and its files
+  POST /jobs/clear             remove every finished / failed / cancelled job
   GET  /files/<id>.stl | <id>.glb | <id>_preview.png | <id>_input.png
 
 Author: SugaredHat15159
@@ -321,6 +323,30 @@ def cancel_job(jid):
     save_jobs()
     publish_state()
     return True
+
+
+def delete_job(jid):
+    """Remove a finished / failed / cancelled job and all its files."""
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
+        if not job or job.get("status") in ("working", "queued"):
+            return False
+        JOBS.pop(jid, None)
+    for f in glob.glob(os.path.join(OUT_DIR, jid + "*")):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+    save_jobs()
+    publish_state()
+    log.info("deleted job %s", jid)
+    return True
+
+
+def clear_jobs():
+    with JOBS_LOCK:
+        ids = [j for j, v in JOBS.items() if v.get("status") not in ("working", "queued")]
+    return sum(1 for jid in ids if delete_job(jid))
 
 
 # ── the model ───────────────────────────────────────────────────────────────
@@ -821,6 +847,11 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/jobs/(p3d_[0-9a-f]{10})/cancel$", parsed.path)
         if m:
             return self._json({"ok": cancel_job(m.group(1))})
+        m = re.match(r"^/jobs/(p3d_[0-9a-f]{10})/delete$", parsed.path)
+        if m:
+            return self._json({"ok": delete_job(m.group(1))})
+        if parsed.path == "/jobs/clear":
+            return self._json({"ok": True, "deleted": clear_jobs()})
         self.send_error(404)
 
 
