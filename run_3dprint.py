@@ -72,7 +72,7 @@ MAX_UPLOAD = 25 * 1024 * 1024
 STUB = os.getenv("PRINT3D_STUB", "0").lower() in ("1", "true", "yes")   # test mode: no AI model
 SKETCH_PROMPT = os.getenv(
     "PRINT3D_SKETCH_PROMPT",
-    "full body character figure, clean colors, soft studio shading, 3d render, plain white background")
+    "full body character figure, fully clothed, clean colors, soft studio shading, 3d render, plain white background")
 STATE_PATH = os.path.join(os.path.dirname(OUT_DIR.rstrip("/")) or "/app/data", "jobs.json")
 CONFIG_PATH = os.path.join(os.path.dirname(OUT_DIR.rstrip("/")) or "/app/data", "config.json")
 os.makedirs(OUT_DIR, exist_ok=True)
@@ -451,12 +451,16 @@ def process(job):
     img = Image.open(os.path.join(OUT_DIR, jid + "_input.png"))
     img.load()
     sketch = job["mode"] == "sketch"
+    notes = []
     if sketch:
         set_job(job, stage="shading the sketch", progress=0.05)
         try:
             img = sketch_to_picture(img, job)
         except Exception as e:
             log.warning("sketch shading failed (%s); using the raw sketch", e)
+            why = "imagegen's safety filter blocked it" if "403" in str(e) else \
+                "imagegen isn't reachable" if "refused" in str(e).lower() else "imagegen errored"
+            notes.append(f"sketch shading skipped ({why}); used the raw sketch")
     if job.get("cancel"):
         raise Cancelled()
     base = 0.30 if sketch else 0.05
@@ -494,6 +498,8 @@ def process(job):
     except Exception as e:
         log.warning("preview failed: %s", e)
     info["seconds"] = int(time.time() - t0)
+    if notes:
+        info["notes"] = notes
     set_job(job, status="done", stage="", progress=1.0, finished=time.time(), info=info)
     log.info("job %s done in %ds: %s", jid, info["seconds"], info)
 
