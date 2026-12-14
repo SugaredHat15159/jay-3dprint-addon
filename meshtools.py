@@ -271,7 +271,15 @@ def solidify(m, resolution=320, max_faces=250_000, snap=0.6):
     pitch = float(max(m.extents)) / float(resolution)
     vox = m.voxelized(pitch)
     grid = np.pad(vox.matrix, 2)                       # padding keeps the outside connected
-    solid = ndimage.binary_fill_holes(ndimage.binary_closing(grid, iterations=1) | grid)
+    shell = ndimage.binary_closing(grid, iterations=1) | grid
+    solid = ndimage.binary_fill_holes(shell)
+    # Busts and cropped figures come out of the AI open at the bottom, so a 3D fill
+    # sees no inside. Filling each horizontal (Z) slice in 2D closes those: every
+    # level of an open-bottomed torso is still a closed ring. (solid-fill-v2)
+    for k in range(shell.shape[2]):
+        sl = shell[:, :, k]
+        if sl.any():
+            solid[:, :, k] |= ndimage.binary_fill_holes(sl)
     field = ndimage.gaussian_filter(solid.astype(np.float32), sigma=0.9)
     verts, faces, _, _ = measure.marching_cubes(field, level=0.5)
     verts = verts * pitch + (vox.transform[:3, 3] - 2 * pitch)
