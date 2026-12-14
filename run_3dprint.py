@@ -530,9 +530,11 @@ def run_online(img_rgba, job, progress, notes=None):
     src = os.path.join(OUT_DIR, jid + "_sent.png")
     crop_to_subject(img_rgba).save(src)
     out = os.path.join(OUT_DIR, jid + "_online.glb")
+    with CFG_LOCK:
+        octree = int(CFG["octree"])                   # the dashboard's Detail setting drives the online demo too
     progress(1, 3)
     p = subprocess.Popen([ONLINE_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "trellis_online.py"),
-                          src, out, "--seed", str(job.get("seed") or 1234)],
+                          src, out, "--seed", str(job.get("seed") or 1234), "--octree", str(octree)],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     t0 = time.time()
     while p.poll() is None:
@@ -550,6 +552,8 @@ def run_online(img_rgba, job, progress, notes=None):
         raise RuntimeError(res.get("error") or "online demo failed")
     progress(3, 3)
     used = (res.get("space") or "").split("/")[-1]
+    if "used 256" in (res.get("endpoint") or ""):
+        notes is not None and notes.append("high detail ran past the free GPU slot; used normal detail")
     job["online_model"] = used
     if notes is not None:
         notes.append(f"online: {used}" + (f" (skipped {'; '.join(res['skipped'])[:160]})" if res.get("skipped") else ""))
@@ -648,6 +652,8 @@ def process(job):
         max_faces, base_cut = CFG["max_faces"], CFG["base_cut"]
         solid, solid_res, smooth = CFG["solid"], CFG["solid_res"], CFG["smooth"]
         solid_res = max(solid_res, MODELS.get(job.get("model_key") or CFG["model"], {}).get("solid_res", 0))
+        if job.get("online_model"):                    # online-detail-v1: finer rebuild + more faces kept
+            solid_res, max_faces = max(solid_res, 384), max(max_faces, 350_000)
     if solid:
         set_job(job, stage="making it one solid printable piece", progress=0.9)
     mesh, info = meshtools.prepare_for_print(raw, job["height_mm"], max_faces=max_faces, base_cut=base_cut,

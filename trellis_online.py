@@ -76,7 +76,7 @@ def build_kwargs(ep, a):
         elif "resolution" in low and "octree" not in low:
             kwargs[pn] = a.resolution
         elif "octree" in low:
-            kwargs[pn] = 256                           # demo default; higher risks the free time limit
+            kwargs[pn] = a.octree                      # mesh detail; 256 = demo default
         elif low == "steps":
             kwargs[pn] = 30
         elif "guidance" in low and not p.get("parameter_has_default"):
@@ -91,6 +91,19 @@ def build_kwargs(ep, a):
 
 
 def try_space(space, a):
+    """One demo. If a higher detail level runs past the free GPU slot, retry at the demo default."""
+    try:
+        return _try_space(space, a)
+    except Exception as e:
+        if a.octree > 256 and "image" not in str(e).lower():
+            first = short(e)
+            a2 = argparse.Namespace(**vars(a)); a2.octree = 256
+            src, name = _try_space(space, a2)
+            return src, name + f" (detail {a.octree} failed: {first[:80]}; used 256)"
+        raise
+
+
+def _try_space(space, a):
     client = Client(space, token=os.getenv("HF_TOKEN") or None, verbose=False)
     try:                                               # some demos make their temp folder on page load
         client.predict(api_name="/start_session")
@@ -115,6 +128,7 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--resolution", default="1024")
+    ap.add_argument("--octree", type=int, default=256)
     a = ap.parse_args()
     errors = []
     try:
