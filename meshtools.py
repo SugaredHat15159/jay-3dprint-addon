@@ -59,14 +59,14 @@ def remove_floaters(m, keep_frac=0.005):
     return trimesh.util.concatenate(keep), len(parts) - len(keep)
 
 
-def decimate(m, max_faces):
+def decimate(m, max_faces, agg=7):
     if not max_faces or len(m.faces) <= max_faces:
         return m
     try:
         import fast_simplification
         v, f = fast_simplification.simplify(
             np.asarray(m.vertices, dtype=np.float32), np.asarray(m.faces, dtype=np.int64),
-            target_reduction=1.0 - float(max_faces) / len(m.faces))
+            target_reduction=1.0 - float(max_faces) / len(m.faces), agg=agg)
         out = trimesh.Trimesh(vertices=v, faces=f, process=True)
         if len(out.faces):
             return out
@@ -76,6 +76,19 @@ def decimate(m, max_faces):
         return m.simplify_quadric_decimation(face_count=int(max_faces))
     except Exception:
         return m
+
+
+def decimate_watertight(m, max_faces):
+    """Decimate, but never hand back a mesh with holes: try gentler settings, then a
+    bigger face budget, and finally keep the full mesh (decimate-guard-v1)."""
+    if not max_faces or len(m.faces) <= max_faces:
+        return m
+    for budget in (max_faces, int(max_faces * 1.5), max_faces * 2):
+        for agg in (7, 3):
+            d, _ = remove_floaters(decimate(m, budget, agg=agg), keep_frac=0.002)   # drop 2-triangle slivers
+            if d.is_watertight and len(d.split(only_watertight=False)) == 1:
+                return d
+    return m
 
 
 def flatten_base(m, cut_frac=0.015):
@@ -285,7 +298,7 @@ def solidify(m, resolution=320, max_faces=250_000, snap=0.6):
     verts = verts * pitch + (vox.transform[:3, 3] - 2 * pitch)
     out = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
     out, _ = remove_floaters(out, keep_frac=0.002)
-    out = decimate(out, max_faces)
+    out = decimate_watertight(out, max_faces)
     if snap > 0:
         pts, _ = trimesh.sample.sample_surface(m, max(500_000, min(2_500_000, len(m.faces) * 10)))
         _, idx = cKDTree(pts).query(out.vertices, workers=-1)
