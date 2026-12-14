@@ -23,7 +23,9 @@ mesh up for printing.
 3. **Cuts out the background** with rembg. This is skipped if the picture already has
    transparency.
 4. **Builds the shape** with Hunyuan3D-2mini Turbo on the CPU.
-5. **Makes it printable.** It removes floating bits, fixes normals, fills holes where
+5. **Makes it printable.** With **Make solid** on (the default), the mesh is rebuilt as one
+   closed piece: gaps are sealed, and paper-thin parts like glasses or hair strands come out at
+   least ~0.3 mm thick. That adds about 30 s. It also removes floating bits, fixes normals, fills holes where
    it can, stands the model upright (Z up), cuts a flat base, centres it and scales it
    to your height.
 6. **Delivers it.** STL + GLB + a preview picture. The PC that asked downloads the STL
@@ -89,7 +91,11 @@ This is a rough guess for an i7-1185G7 (8 threads). It hasn't been measured yet.
 - Photo: about 3–8 minutes
 - Sketch mode: add a few minutes for the shading step
 
-The dashboard page has **Detail** (octree 256 is fast, 384 is finer but slower) and
+The dashboard page has **Model**: *Fast* (Hunyuan3D-2mini Turbo, 0.6B) or *Better*
+(Hunyuan3D-2 Turbo, 1.1B, about twice as slow, ~5 GB extra download the first time). Both run on
+the CPU. Switching takes effect on the next job.
+
+It also has **Detail** (octree 256 is fast, 384 is finer but slower) and
 **Steps** (5 is right for the Turbo model).
 
 ---

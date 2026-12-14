@@ -65,8 +65,17 @@ OUT_DIR = os.getenv("PRINT3D_OUT_DIR", "/app/data/out")
 KEEP_DAYS = float(os.getenv("PRINT3D_KEEP_DAYS", "14"))
 DEFAULT_PC = os.getenv("DEFAULT_PC", "laptop")
 IMAGEGEN_BASE = os.getenv("IMAGEGEN_BASE", "http://127.0.0.1:8137")
-MODEL_REPO = os.getenv("PRINT3D_MODEL", "tencent/Hunyuan3D-2mini")
-MODEL_SUBFOLDER = os.getenv("PRINT3D_SUBFOLDER", "hunyuan3d-dit-v2-mini-turbo")
+# model-switch-v1: pick on the dashboard; switching takes effect on the next job
+MODELS = {
+    "mini": {"label": "Fast (2mini, 0.6B)", "repo": "tencent/Hunyuan3D-2mini",
+             "subfolder": "hunyuan3d-dit-v2-mini-turbo", "note": "about 4-6 min a model"},
+    "full": {"label": "Better (2.0, 1.1B)", "repo": "tencent/Hunyuan3D-2",
+             "subfolder": "hunyuan3d-dit-v2-0-turbo", "note": "about 2x slower; first use downloads ~5 GB"},
+}
+_env_model = os.getenv("PRINT3D_MODEL", "")
+DEFAULT_MODEL = os.getenv("PRINT3D_MODEL_KEY") or ("full" if _env_model.rstrip("/").endswith("Hunyuan3D-2") else "mini")
+if DEFAULT_MODEL not in MODELS:
+    DEFAULT_MODEL = "mini"
 NICE = int(os.getenv("PRINT3D_NICE", "15"))
 UNLOAD_AFTER_S = int(os.getenv("PRINT3D_UNLOAD_AFTER", "1800"))
 MAX_QUEUE = int(os.getenv("PRINT3D_MAX_QUEUE", "5"))
@@ -88,9 +97,12 @@ CFG = {
     "max_faces": int(os.getenv("PRINT3D_MAX_FACES", "200000")),
     "base_cut": float(os.getenv("PRINT3D_BASE_CUT", "0.015")),
     "remove_bg": True,
+    "model": DEFAULT_MODEL,
+    "solid": os.getenv("PRINT3D_SOLID", "true").lower() in ("1", "true", "yes"),   # make-solid-v1
+    "solid_res": int(os.getenv("PRINT3D_SOLID_RES", "320")),
 }
 LIMITS = {"height_mm": (10.0, 400.0), "steps": (3, 30), "octree": (128, 512),
-          "max_faces": (20000, 1000000), "base_cut": (0.0, 0.08)}
+          "max_faces": (20000, 1000000), "base_cut": (0.0, 0.08), "solid_res": (128, 512)}
 
 
 def load_config():
@@ -115,6 +127,10 @@ def apply_config(patch, save=True):
                     pass
         if "remove_bg" in patch and patch["remove_bg"] is not None:
             CFG["remove_bg"] = bool(patch["remove_bg"])
+        if "solid" in patch and patch["solid"] is not None:
+            CFG["solid"] = bool(patch["solid"])
+        if patch.get("model") in MODELS:
+            CFG["model"] = patch["model"]
         if save:
             try:
                 tmp = CONFIG_PATH + ".tmp"
@@ -130,8 +146,9 @@ def apply_config(patch, save=True):
 def config_snapshot():
     with CFG_LOCK:
         snap = dict(CFG)
-    snap.update({"model": "stub (test mode)" if STUB else f"{MODEL_REPO}/{MODEL_SUBFOLDER}",
-                 "loaded": _pipe is not None, "threads": THREADS, "skill": SKILL, "pcs": online_pcs()})
+    snap.update({"models": [{"key": k, "label": v["label"], "note": v["note"]} for k, v in MODELS.items()],
+                 "model_label": "stub (test mode)" if STUB else MODELS[snap["model"]]["label"],
+                 "loaded": _pipe_key, "threads": THREADS, "skill": SKILL, "pcs": online_pcs()})
     return snap
 
 
@@ -219,6 +236,7 @@ def _public(job):
     keys = ("id", "status", "stage", "progress", "mode", "height_mm", "machine", "created", "started",
             "finished", "error", "info", "filename", "source")
     out = {k: job.get(k) for k in keys}
+    out["model"] = job.get("model_key")
     if job.get("status") == "done":
         out.update(urls(job["id"]))
     out["input_url"] = f"http://{HOST_ADDR}:{HTTP_PORT}/files/{job['id']}_input.png"
@@ -351,42 +369,51 @@ def clear_jobs():
 
 # ── the model ───────────────────────────────────────────────────────────────
 _pipe = None
+_pipe_key = None              # which MODELS entry is resident
 _pipe_lock = threading.Lock()
 _last_used = 0.0
 _rembg = None
 _busy = threading.Event()
 
 
-def load_pipe():
-    global _pipe
+def load_pipe(key=None):
+    global _pipe, _pipe_key
+    with CFG_LOCK:
+        key = key or CFG["model"]
     with _pipe_lock:
-        if _pipe is not None:
+        if _pipe is not None and _pipe_key == key:
             return _pipe
+        if _pipe is not None:                          # switching model: drop the old one first
+            log.info("Switching shape model %s -> %s", _pipe_key, key)
+            _pipe, _pipe_key = None, None
+            import gc
+            gc.collect()
         import torch
         torch.set_num_threads(THREADS)
         from hy3dgen.shapegen import Hunyuan3DDiTFlowMatchingPipeline
-        log.info("Loading %s/%s on CPU (first run downloads ~3 GB)...", MODEL_REPO, MODEL_SUBFOLDER)
+        spec = MODELS[key]
+        log.info("Loading %s/%s on CPU (first use downloads the weights)...", spec["repo"], spec["subfolder"])
         t0 = time.time()
         p = Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(
-            MODEL_REPO, subfolder=MODEL_SUBFOLDER, use_safetensors=False,
+            spec["repo"], subfolder=spec["subfolder"], use_safetensors=False,
             device="cpu", dtype=torch.float32)
         try:
             p.enable_flashvdm(topk_mode="merge")     # much faster mesh decoding
         except Exception as e:
             log.warning("flashvdm unavailable (%s); using the standard decoder", e)
         p.to(device="cpu", dtype=torch.float32)       # flashvdm reloads the VAE in fp16; undo that
-        _pipe = p
+        _pipe, _pipe_key = p, key
         log.info("Shape model ready in %.0fs", time.time() - t0)
         publish_state()
         return _pipe
 
 
 def unload_if_idle():
-    global _pipe, _rembg
+    global _pipe, _pipe_key, _rembg
     if _pipe is None or _busy.is_set() or time.time() - _last_used < UNLOAD_AFTER_S:
         return
     with _pipe_lock:
-        _pipe = None
+        _pipe, _pipe_key = None, None
         _rembg = None
     import gc
     gc.collect()
@@ -446,7 +473,9 @@ def run_shape(img_rgba, job, progress):
     if STUB:
         return stub_shape(job, progress)
     import torch
-    pipe = load_pipe()
+    with CFG_LOCK:
+        job["model_key"] = CFG["model"]
+    pipe = load_pipe(job["model_key"])
     with CFG_LOCK:
         steps, octree = CFG["steps"], CFG["octree"]
 
@@ -496,7 +525,9 @@ def process(job):
     if job.get("cancel"):
         raise Cancelled()
 
-    set_job(job, stage="loading the 3D model" if _pipe is None and not STUB else "building the shape",
+    with CFG_LOCK:
+        want = CFG["model"]
+    set_job(job, stage="loading the 3D model" if _pipe_key != want and not STUB else "building the shape",
             progress=base + 0.05)
     span = 0.85 - (base + 0.05)
 
@@ -511,7 +542,12 @@ def process(job):
     set_job(job, stage="cleaning up the mesh for printing", progress=0.88)
     with CFG_LOCK:
         max_faces, base_cut = CFG["max_faces"], CFG["base_cut"]
-    mesh, info = meshtools.prepare_for_print(raw, job["height_mm"], max_faces=max_faces, base_cut=base_cut)
+        solid, solid_res = CFG["solid"], CFG["solid_res"]
+    if solid:
+        set_job(job, stage="making it one solid printable piece", progress=0.9)
+    mesh, info = meshtools.prepare_for_print(raw, job["height_mm"], max_faces=max_faces, base_cut=base_cut,
+                                             solid=solid, solid_res=solid_res)
+    info["model"] = "stub" if STUB else job.get("model_key") or CFG["model"]
     stl = os.path.join(OUT_DIR, jid + ".stl")
     mesh.export(stl)
     try:
@@ -612,7 +648,7 @@ def publish_state():
                 if j.get("status") == "working":
                     cur = _public(j)
         payload = {"skill": SKILL, "timestamp": utc_now_iso(), "status": "working" if cur else "idle",
-                   "current": cur, "queued": q, "loaded": _pipe is not None or STUB,
+                   "current": cur, "queued": q, "loaded": _pipe_key or ("stub" if STUB else None),
                    "recent": recent(8)}
         client.publish(f"skill/{SKILL}/state", json.dumps(payload), qos=1, retain=True)
     except Exception as e:
@@ -865,7 +901,7 @@ def main():
     load_config()
     load_jobs()
     log.info("JAY 3D Print addon starting (model=%s, threads=%d, nice=%d, stub=%s)",
-             f"{MODEL_REPO}/{MODEL_SUBFOLDER}", THREADS, NICE, STUB)
+             CFG["model"], THREADS, NICE, STUB)
     threading.Thread(target=serve_http, daemon=True).start()
     threading.Thread(target=worker, daemon=True).start()
     threading.Thread(target=reaper_loop, daemon=True).start()

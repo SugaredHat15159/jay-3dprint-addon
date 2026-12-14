@@ -93,7 +93,8 @@ def flatten_base(m, cut_frac=0.015):
     return m, False
 
 
-def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, y_up=True):
+def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, y_up=True,
+                      solid=False, solid_res=320):
     """Raw AI mesh -> slicer-ready mesh. Returns (mesh, info dict)."""
     m = _basic_clean(to_single_mesh(mesh))
     if len(m.faces) == 0:
@@ -104,13 +105,17 @@ def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, 
     m = decimate(m, max_faces)
     m = _basic_clean(m)
     trimesh.repair.fix_normals(m)
-    if not m.is_watertight:
+    h = float(m.extents[2]) or 1.0
+    m.apply_scale(float(height_mm) / h)                 # work in mm from here on
+    if solid:
+        m = solidify(m, solid_res, max_faces=max_faces)
+    elif not m.is_watertight:
         trimesh.repair.fill_holes(m)
     m, flat = flatten_base(m, base_cut)
     trimesh.repair.fix_normals(m)
+    if flat and m.extents[2] > 0:                      # the base cut took a sliver: back to exact height
+        m.apply_scale(float(height_mm) / float(m.extents[2]))
 
-    h = float(m.extents[2]) or 1.0
-    m.apply_scale(float(height_mm) / h)
     lo, hi = m.bounds
     m.apply_translation([-(lo[0] + hi[0]) / 2.0, -(lo[1] + hi[1]) / 2.0, -lo[2]])
 
@@ -118,8 +123,10 @@ def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, 
     info = {
         "faces": int(len(m.faces)),
         "watertight": bool(m.is_watertight),
+        "pieces": int(len(m.split(only_watertight=False))),
         "floaters_removed": int(dropped),
         "flat_base": bool(flat),
+        "solid": bool(solid),
         "size_mm": [round(float(x), 1) for x in ext],      # X (width), Y (depth), Z (height)
     }
     if m.is_watertight:
@@ -244,3 +251,42 @@ def demo_figure():
     speck = trimesh.creation.icosphere(subdivisions=0, radius=0.02); speck.apply_translation([0.6, 0.9, 0.3])
     parts.append(speck)
     return trimesh.util.concatenate(parts)
+
+
+def solidify(m, resolution=320, max_faces=250_000, snap=0.6):
+    """Rebuild the surface as one closed, printable shell (make-solid-v1).
+
+    1. voxelise at max_extent/resolution and fill the inside -> always watertight;
+       gaps smaller than a voxel are sealed, paper-thin parts (glasses, hair strands)
+       come out at least about a voxel thick
+    2. marching cubes on a lightly blurred volume, decimate to max_faces
+    3. snap each vertex back toward the original surface (at most snap*voxel), so
+       the voxel terracing disappears and the original detail comes back
+    Units stay as they came in (mm when called after scaling).
+    """
+    from scipy import ndimage
+    from scipy.spatial import cKDTree
+    from skimage import measure
+    m = to_single_mesh(m)
+    pitch = float(max(m.extents)) / float(resolution)
+    vox = m.voxelized(pitch)
+    grid = np.pad(vox.matrix, 2)                       # padding keeps the outside connected
+    solid = ndimage.binary_fill_holes(ndimage.binary_closing(grid, iterations=1) | grid)
+    field = ndimage.gaussian_filter(solid.astype(np.float32), sigma=0.9)
+    verts, faces, _, _ = measure.marching_cubes(field, level=0.5)
+    verts = verts * pitch + (vox.transform[:3, 3] - 2 * pitch)
+    out = trimesh.Trimesh(vertices=verts, faces=faces, process=True)
+    out, _ = remove_floaters(out, keep_frac=0.002)
+    out = decimate(out, max_faces)
+    if snap > 0:
+        pts, _ = trimesh.sample.sample_surface(m, max(500_000, min(2_500_000, len(m.faces) * 10)))
+        _, idx = cKDTree(pts).query(out.vertices, workers=-1)
+        d = pts[idx] - out.vertices
+        n = np.linalg.norm(d, axis=1, keepdims=True)
+        out.vertices = out.vertices + d * np.minimum(1.0, (snap * pitch) / np.maximum(n, 1e-9))
+    try:
+        trimesh.smoothing.filter_taubin(out, lamb=0.5, nu=-0.53, iterations=2)
+    except Exception:
+        pass
+    trimesh.repair.fix_normals(out)
+    return out
