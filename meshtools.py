@@ -106,8 +106,11 @@ def flatten_base(m, cut_frac=0.015):
     return m, False
 
 
+SMOOTH_ITERS = {0: 0, 1: 6, 2: 15, 3: 30}     # smooth-v1: Taubin passes (keeps volume, unlike plain Laplacian)
+
+
 def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, y_up=True,
-                      solid=False, solid_res=320):
+                      solid=False, solid_res=320, smooth=0):
     """Raw AI mesh -> slicer-ready mesh. Returns (mesh, info dict)."""
     m = _basic_clean(to_single_mesh(mesh))
     if len(m.faces) == 0:
@@ -120,6 +123,11 @@ def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, 
     trimesh.repair.fix_normals(m)
     h = float(m.extents[2]) or 1.0
     m.apply_scale(float(height_mm) / h)                 # work in mm from here on
+    if SMOOTH_ITERS.get(int(smooth or 0)):                # calm AI noise: bumpy skin, fuzz, ragged edges
+        try:
+            trimesh.smoothing.filter_taubin(m, lamb=0.5, nu=-0.53, iterations=SMOOTH_ITERS[int(smooth)])
+        except Exception:
+            pass
     if solid:
         m = solidify(m, solid_res, max_faces=max_faces)
     elif not m.is_watertight:
@@ -140,6 +148,7 @@ def prepare_for_print(mesh, height_mm=100.0, max_faces=200_000, base_cut=0.015, 
         "floaters_removed": int(dropped),
         "flat_base": bool(flat),
         "solid": bool(solid),
+        "smooth": int(smooth or 0),
         "size_mm": [round(float(x), 1) for x in ext],      # X (width), Y (depth), Z (height)
     }
     if m.is_watertight:

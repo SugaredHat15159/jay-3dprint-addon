@@ -98,7 +98,19 @@ The dashboard page has **Model**:
   detail (512), its own full-quality decoder, a finer solid rebuild and 20 shading steps for
   sketches. That's roughly 30-60 min a model on Jay's CPU, and another ~5 GB download first time.
 
-All three run on the CPU at low priority. Switching takes effect on the next job.
+- *Best: TRELLIS.2 online (free)*: sends the cut-out picture to Microsoft's free TRELLIS.2 demo on
+  Hugging Face and brings the shape back (~1-3 min), then does Make solid and delivery locally.
+  This is the one part that isn't local, because **the picture leaves the house**. Free GPU time is
+  limited per day; put a free Hugging Face token in `HF_TOKEN` for more. If the demo is busy or
+  the quota is used up, the job falls back to *Better* on the CPU and says so in its notes.
+
+The local ones run on the CPU at low priority. Switching takes effect on the next job.
+
+**Versions:** ask for 2 or 3 versions of the same picture. Each uses a different random seed, and
+the results can differ a lot, so pick the best one.
+
+**Smoothing** (off / light / medium / strong): calms AI noise (bumpy skin, fuzz, ragged
+edges) before Make solid. It won't add detail, but prints come out cleaner.
 
 It also has **Detail** (octree 256 is fast, 384 is finer but slower) and
 **Steps** (5 is right for the Turbo model).

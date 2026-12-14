@@ -78,12 +78,18 @@ MODELS = {
              "subfolder": "hunyuan3d-dit-v2-mini-turbo", "note": "about 4-6 min a model"},
     "full": {"label": "Better (2.0, 1.1B)", "repo": "tencent/Hunyuan3D-2",
              "subfolder": "hunyuan3d-dit-v2-0-turbo", "note": "about 2x slower; first use downloads ~5 GB"},
+    # online-trellis-v1: Microsoft's free TRELLIS.2 demo on Hugging Face (picture leaves the house).
+    "online": {"label": "Best: TRELLIS.2 online (free)", "engine": "online",
+               "note": "picture is sent to Hugging Face; ~1-3 min; falls back to Better if the demo is busy",
+               "fallback": "full"},
     # max-quality-v1: the full model without the turbo shortcut, many real steps, finest detail.
     "max": {"label": "Max quality (2.0, 30 steps)", "repo": "tencent/Hunyuan3D-2",
             "subfolder": "hunyuan3d-dit-v2-0", "note": "slowest, roughly 30-60 min a model; first use downloads ~5 GB",
             "steps": 30, "octree": 512, "solid_res": 400, "sketch_steps": 20, "chunks": 20000},
 }
 _env_model = os.getenv("PRINT3D_MODEL", "")
+ONLINE_PY = os.getenv("PRINT3D_ONLINE_PY", "/opt/hf/bin/python")
+ONLINE_TIMEOUT = int(os.getenv("PRINT3D_ONLINE_TIMEOUT", "900"))
 DEFAULT_MODEL = os.getenv("PRINT3D_MODEL_KEY") or ("full" if _env_model.rstrip("/").endswith("Hunyuan3D-2") else "mini")
 if DEFAULT_MODEL not in MODELS:
     DEFAULT_MODEL = "mini"
@@ -112,9 +118,11 @@ CFG = {
     "model": DEFAULT_MODEL,
     "solid": os.getenv("PRINT3D_SOLID", "true").lower() in ("1", "true", "yes"),   # make-solid-v1
     "solid_res": int(os.getenv("PRINT3D_SOLID_RES", "320")),
+    "smooth": int(os.getenv("PRINT3D_SMOOTH", "1")),        # smooth-v1: 0 off, 1 light, 2 medium, 3 strong
 }
 LIMITS = {"height_mm": (10.0, 400.0), "steps": (3, 30), "octree": (128, 512),
-          "max_faces": (20000, 1000000), "base_cut": (0.0, 0.08), "solid_res": (128, 512)}
+          "max_faces": (20000, 1000000), "base_cut": (0.0, 0.08), "solid_res": (128, 512),
+          "smooth": (0, 3)}
 
 
 def load_config():
@@ -250,7 +258,7 @@ class Cancelled(Exception):
 
 
 def _public(job):
-    keys = ("id", "status", "stage", "progress", "mode", "height_mm", "machine", "created", "started",
+    keys = ("id", "status", "stage", "progress", "mode", "height_mm", "machine", "created", "started", "seed", "version",
             "finished", "error", "info", "filename", "source")
     out = {k: job.get(k) for k in keys}
     out["model"] = job.get("model_key")
@@ -304,7 +312,8 @@ def set_job(job, **kw):
     publish_state()
 
 
-def new_job(image_bytes, mode="photo", height_mm=None, machine=None, source=None, name=None):
+def new_job(image_bytes, mode="photo", height_mm=None, machine=None, source=None, name=None, seed=None,
+            version=None):
     with QUEUE_CV:
         if len(QUEUE) >= MAX_QUEUE:
             raise OverflowError("queue full")
@@ -328,7 +337,8 @@ def new_job(image_bytes, mode="photo", height_mm=None, machine=None, source=None
            "mode": "sketch" if mode == "sketch" else "photo", "height_mm": round(h, 1),
            "machine": machine or None, "source": source, "created": time.time(),
            "started": None, "finished": None, "error": None, "info": None,
-           "filename": f"jay-3d-{clean or stamp}.stl", "cancel": False}
+           "filename": f"jay-3d-{clean or stamp}{f'-v{version}' if version else ''}.stl", "cancel": False,
+           "seed": int(seed) if seed is not None else 1234, "version": version}
     with JOBS_LOCK:
         JOBS[jid] = job
         while len(JOBS) > 50:
@@ -495,12 +505,69 @@ def stub_shape(job, progress):
     return meshtools.demo_figure()
 
 
-def run_shape(img_rgba, job, progress):
+def crop_to_subject(rgba, pad=0.08, max_side=1024):
+    """Square crop around the cut-out with a little margin, at most max_side px."""
+    from PIL import Image
+    box = rgba.getchannel("A").point(lambda a: 255 if a > 20 else 0).getbbox()
+    if not box:
+        return rgba
+    x0, y0, x1, y1 = box
+    side = int(max(x1 - x0, y1 - y0) * (1 + 2 * pad))
+    cx, cy = (x0 + x1) // 2, (y0 + y1) // 2
+    canvas = Image.new("RGBA", (side, side), (255, 255, 255, 0))
+    canvas.paste(rgba.crop((cx - side // 2, cy - side // 2, cx - side // 2 + side, cy - side // 2 + side)), (0, 0))
+    if side > max_side:
+        canvas = canvas.resize((max_side, max_side), Image.LANCZOS)
+    return canvas
+
+
+def run_online(img_rgba, job, progress):
+    """TRELLIS.2 on Hugging Face's free GPUs via trellis_online.py (its own venv)."""
+    import subprocess
+    import trimesh
+    jid = job["id"]
+    src = os.path.join(OUT_DIR, jid + "_sent.png")
+    crop_to_subject(img_rgba).save(src)
+    out = os.path.join(OUT_DIR, jid + "_online.glb")
+    progress(1, 3)
+    p = subprocess.Popen([ONLINE_PY, os.path.join(os.path.dirname(os.path.abspath(__file__)), "trellis_online.py"),
+                          src, out, "--seed", str(job.get("seed") or 1234)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    t0 = time.time()
+    while p.poll() is None:
+        if job.get("cancel"):
+            p.kill()
+            raise Cancelled()
+        if time.time() - t0 > ONLINE_TIMEOUT:
+            p.kill()
+            raise RuntimeError("the online demo took too long")
+        progress(2, 3)
+        time.sleep(2)
+    lines = [ln for ln in (p.stdout.read() or "").splitlines() if ln.startswith("{")]
+    res = json.loads(lines[-1]) if lines else {"ok": False, "error": (p.stderr.read() or "no answer")[-300:]}
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or "online demo failed")
+    progress(3, 3)
+    return trimesh.load(out, force="scene")
+
+
+def run_shape(img_rgba, job, progress, notes=None):
     if STUB:
         return stub_shape(job, progress)
     import torch
     with CFG_LOCK:
         job["model_key"] = CFG["model"]
+    spec = MODELS[job["model_key"]]
+    if spec.get("engine") == "online":
+        try:
+            return run_online(img_rgba, job, progress)
+        except Cancelled:
+            raise
+        except Exception as e:
+            log.warning("online TRELLIS.2 failed (%s); falling back to %s", e, spec.get("fallback"))
+            if notes is not None:
+                notes.append(f"online unavailable ({str(e)[:120]}); made with {spec.get('fallback')} instead")
+            job["model_key"] = spec.get("fallback", "full")
     pipe = load_pipe(job["model_key"])
     spec = MODELS[job["model_key"]]
     with CFG_LOCK:
@@ -514,7 +581,7 @@ def run_shape(img_rgba, job, progress):
 
     with torch.no_grad():
         out = pipe(image=img_rgba, num_inference_steps=steps, octree_resolution=octree,
-                   num_chunks=spec.get("chunks", 8000), generator=torch.manual_seed(1234), output_type="trimesh",
+                   num_chunks=spec.get("chunks", 8000), generator=torch.manual_seed(int(job.get("seed") or 1234)), output_type="trimesh",
                    callback=cb, callback_steps=1, enable_pbar=False)
     mesh = out[0] if isinstance(out, (list, tuple)) else out
     if isinstance(mesh, (list, tuple)):
@@ -557,14 +624,16 @@ def process(job):
 
     with CFG_LOCK:
         want = CFG["model"]
-    set_job(job, stage="loading the 3D model" if _pipe_key != want and not STUB else "building the shape",
+    first = "sending it to TRELLIS.2 online" if MODELS.get(want, {}).get("engine") == "online" else \
+        "loading the 3D model" if _pipe_key != want else "building the shape"
+    set_job(job, stage="building the shape" if STUB else first,
             progress=base + 0.05)
     span = 0.85 - (base + 0.05)
 
     def progress(i, n):
         set_job(job, stage=f"building the shape ({i}/{n})", progress=round(base + 0.05 + span * 0.7 * i / n, 3))
 
-    raw = run_shape(rgba, job, progress)
+    raw = run_shape(rgba, job, progress, notes)
     _last_used = time.time()
     if job.get("cancel"):
         raise Cancelled()
@@ -572,12 +641,12 @@ def process(job):
     set_job(job, stage="cleaning up the mesh for printing", progress=0.88)
     with CFG_LOCK:
         max_faces, base_cut = CFG["max_faces"], CFG["base_cut"]
-        solid, solid_res = CFG["solid"], CFG["solid_res"]
+        solid, solid_res, smooth = CFG["solid"], CFG["solid_res"], CFG["smooth"]
         solid_res = max(solid_res, MODELS.get(job.get("model_key") or CFG["model"], {}).get("solid_res", 0))
     if solid:
         set_job(job, stage="making it one solid printable piece", progress=0.9)
     mesh, info = meshtools.prepare_for_print(raw, job["height_mm"], max_faces=max_faces, base_cut=base_cut,
-                                             solid=solid, solid_res=solid_res)
+                                             solid=solid, solid_res=solid_res, smooth=smooth)
     info["model"] = "stub" if STUB else job.get("model_key") or CFG["model"]
     stl = os.path.join(OUT_DIR, jid + ".stl")
     mesh.export(stl)
@@ -902,15 +971,27 @@ class Handler(BaseHTTPRequestHandler):
                 h = None
             machine = g("machine") or None
             try:
-                job, ahead = new_job(body, g("mode") or "photo", h, machine=machine,
-                                     source=g("source") or "web", name=g("name"))
+                versions = max(1, min(3, int(g("versions") or 1)))      # versions-v1: same picture, different seeds
+            except ValueError:
+                versions = 1
+            jobs, ahead = [], 0
+            try:
+                for v in range(versions):
+                    seed = 1234 if v == 0 else int.from_bytes(os.urandom(3), "big")
+                    job, a = new_job(body, g("mode") or "photo", h, machine=machine, source=g("source") or "web",
+                                     name=g("name"), seed=seed, version=(v + 1) if versions > 1 else None)
+                    jobs.append(job)
+                    ahead = ahead if v else a
             except OverflowError:
-                return self._json({"ok": False, "error": "queue is full, try again later"}, 429)
+                if not jobs:
+                    return self._json({"ok": False, "error": "queue is full, try again later"}, 429)
             except ValueError as e:
                 return self._json({"ok": False, "error": str(e)}, 400)
             if machine:
-                notify_pc(job, "queued")
-            return self._json({"ok": True, "job": _public(job), "ahead": ahead})
+                for job in jobs:
+                    notify_pc(job, "queued")
+            return self._json({"ok": True, "job": _public(jobs[0]), "jobs": [_public(j) for j in jobs],
+                               "ahead": ahead})
         m = re.match(r"^/jobs/(p3d_[0-9a-f]{10})/cancel$", parsed.path)
         if m:
             return self._json({"ok": cancel_job(m.group(1))})
