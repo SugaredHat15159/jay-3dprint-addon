@@ -79,8 +79,9 @@ MODELS = {
     "full": {"label": "Better (2.0, 1.1B)", "repo": "tencent/Hunyuan3D-2",
              "subfolder": "hunyuan3d-dit-v2-0-turbo", "note": "about 2x slower; first use downloads ~5 GB"},
     # online-trellis-v1: Microsoft's free TRELLIS.2 demo on Hugging Face (picture leaves the house).
-    "online": {"label": "Best: TRELLIS.2 online (free)", "engine": "online",
-               "note": "picture is sent to Hugging Face; ~1-3 min; falls back to Better if the demo is busy",
+    "online": {"label": "Best: online (TRELLIS.2 / Hunyuan3D-2.1, free)", "engine": "online",
+               "note": "picture is sent to Hugging Face; tries TRELLIS.2 (needs HF PRO), then Hunyuan3D-2.1; "
+                       "falls back to Better",
                "fallback": "full"},
     # max-quality-v1: the full model without the turbo shortcut, many real steps, finest detail.
     "max": {"label": "Max quality (2.0, 30 steps)", "repo": "tencent/Hunyuan3D-2",
@@ -521,7 +522,7 @@ def crop_to_subject(rgba, pad=0.08, max_side=1024):
     return canvas
 
 
-def run_online(img_rgba, job, progress):
+def run_online(img_rgba, job, progress, notes=None):
     """TRELLIS.2 on Hugging Face's free GPUs via trellis_online.py (its own venv)."""
     import subprocess
     import trimesh
@@ -548,6 +549,10 @@ def run_online(img_rgba, job, progress):
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or "online demo failed")
     progress(3, 3)
+    used = (res.get("space") or "").split("/")[-1]
+    job["online_model"] = used
+    if notes is not None:
+        notes.append(f"online: {used}" + (f" (skipped {'; '.join(res['skipped'])[:160]})" if res.get("skipped") else ""))
     return trimesh.load(out, force="scene")
 
 
@@ -560,7 +565,7 @@ def run_shape(img_rgba, job, progress, notes=None):
     spec = MODELS[job["model_key"]]
     if spec.get("engine") == "online":
         try:
-            return run_online(img_rgba, job, progress)
+            return run_online(img_rgba, job, progress, notes)
         except Cancelled:
             raise
         except Exception as e:
@@ -647,7 +652,7 @@ def process(job):
         set_job(job, stage="making it one solid printable piece", progress=0.9)
     mesh, info = meshtools.prepare_for_print(raw, job["height_mm"], max_faces=max_faces, base_cut=base_cut,
                                              solid=solid, solid_res=solid_res, smooth=smooth)
-    info["model"] = "stub" if STUB else job.get("model_key") or CFG["model"]
+    info["model"] = "stub" if STUB else job.get("online_model") or job.get("model_key") or CFG["model"]
     stl = os.path.join(OUT_DIR, jid + ".stl")
     mesh.export(stl)
     try:

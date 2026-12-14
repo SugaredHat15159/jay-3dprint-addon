@@ -16,12 +16,16 @@ import os
 import shutil
 import sys
 
-SPACE = os.getenv("PRINT3D_ONLINE_SPACE", "microsoft/TRELLIS.2")
+# online-chain-v1: tried in order. Free accounts can't book GPU slots longer than about 2 min, so
+# TRELLIS.2 (asks for 360 s) only works with Hugging Face PRO; Hunyuan3D-2.1 asks for 60 s.
+SPACES = [s.strip() for s in os.getenv(
+    "PRINT3D_ONLINE_SPACES", "microsoft/TRELLIS.2,tencent/Hunyuan3D-2.1").split(",") if s.strip()]
+SPACE = SPACES[0]
 
 
 def pick_endpoint(api):
     eps = api.get("named_endpoints") or {}
-    for want in ("/generate_glb", "/image_to_3d", "/generate"):
+    for want in ("/generate_glb", "/shape_generation", "/image_to_3d", "/generate"):
         if want in eps:
             return want, eps[want]
     for name, ep in eps.items():                       # anything that takes an image and a seed
@@ -54,47 +58,81 @@ def first_file(result):
     return None
 
 
+def build_kwargs(ep, a):
+    kwargs = {}
+    for p in ep.get("parameters", []):
+        pn = p.get("parameter_name") or ""
+        low = pn.lower()
+        if low.startswith("mv_image") or low == "caption":
+            kwargs[pn] = None                          # Hunyuan: optional extra views / text
+        elif "image" in low:
+            kwargs[pn] = handle_file(a.image)
+        elif low == "seed":
+            kwargs[pn] = a.seed
+        elif "randomize" in low:
+            kwargs[pn] = False
+        elif "rembg" in low:
+            kwargs[pn] = False                         # we already send a clean cut-out
+        elif "resolution" in low and "octree" not in low:
+            kwargs[pn] = a.resolution
+        elif "octree" in low:
+            kwargs[pn] = 256                           # demo default; higher risks the free time limit
+        elif low == "steps":
+            kwargs[pn] = 30
+        elif "guidance" in low and not p.get("parameter_has_default"):
+            kwargs[pn] = 5.0
+        elif "num_chunks" in low:
+            kwargs[pn] = 8000
+        elif "decimation" in low:
+            kwargs[pn] = 500000                        # keep as much shape detail as the demo allows
+        elif "texture" in low and "size" in low:
+            kwargs[pn] = 1024                          # we print, so colour barely matters: smallest = fastest
+    return kwargs
+
+
+def try_space(space, a):
+    client = Client(space, token=os.getenv("HF_TOKEN") or None, verbose=False)
+    try:                                               # some demos make their temp folder on page load
+        client.predict(api_name="/start_session")
+    except Exception:
+        pass
+    name, ep = pick_endpoint(client.view_api(print_info=False, return_format="dict"))
+    result = client.predict(api_name=name, **build_kwargs(ep, a))
+    src = first_file(result)
+    if not src:
+        raise RuntimeError(f"the demo returned no file ({str(result)[:120]})")
+    return src, name
+
+
+def short(e):
+    return (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
+
+
 def main():
+    global Client, handle_file
     ap = argparse.ArgumentParser()
     ap.add_argument("image")
     ap.add_argument("out")
     ap.add_argument("--seed", type=int, default=1234)
     ap.add_argument("--resolution", default="1024")
     a = ap.parse_args()
+    errors = []
     try:
         from gradio_client import Client, handle_file
-        client = Client(SPACE, token=os.getenv("HF_TOKEN") or None, verbose=False)
-        try:                                           # the demo makes its temp folder on page load
-            client.predict(api_name="/start_session")
-        except Exception:
-            pass
-        name, ep = pick_endpoint(client.view_api(print_info=False, return_format="dict"))
-        kwargs = {}
-        for p in ep.get("parameters", []):
-            pn = p.get("parameter_name") or ""
-            low = pn.lower()
-            if "image" in low:
-                kwargs[pn] = handle_file(a.image)
-            elif low == "seed":
-                kwargs[pn] = a.seed
-            elif "randomize" in low:
-                kwargs[pn] = False
-            elif "resolution" in low:
-                kwargs[pn] = a.resolution
-            elif "decimation" in low:
-                kwargs[pn] = 500000                    # keep as much shape detail as the demo allows
-            elif "texture" in low and "size" in low:
-                kwargs[pn] = 1024                      # we print, so colour barely matters: smallest = fastest
-        result = client.predict(api_name=name, **kwargs)
-        src = first_file(result)
-        if not src:
-            raise RuntimeError(f"the demo returned no file ({str(result)[:120]})")
-        shutil.copyfile(src, a.out)
-        print(json.dumps({"ok": True, "glb": a.out, "endpoint": name}))
     except Exception as e:
-        msg = str(e).strip().splitlines()[0][:300] if str(e).strip() else type(e).__name__
-        print(json.dumps({"ok": False, "error": msg}))
+        print(json.dumps({"ok": False, "error": f"gradio_client missing: {short(e)}"}))
         sys.exit(1)
+    for space in SPACES:
+        try:
+            src, name = try_space(space, a)
+            shutil.copyfile(src, a.out)
+            print(json.dumps({"ok": True, "glb": a.out, "space": space, "endpoint": name,
+                              "skipped": errors}))
+            return
+        except Exception as e:
+            errors.append(f"{space.split('/')[-1]}: {short(e)}")
+    print(json.dumps({"ok": False, "error": " | ".join(errors) or "no online demo configured"}))
+    sys.exit(1)
 
 
 if __name__ == "__main__":

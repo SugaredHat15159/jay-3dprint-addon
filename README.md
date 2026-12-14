@@ -98,11 +98,13 @@ The dashboard page has **Model**:
   detail (512), its own full-quality decoder, a finer solid rebuild and 20 shading steps for
   sketches. That's roughly 30-60 min a model on Jay's CPU, and another ~5 GB download first time.
 
-- *Best: TRELLIS.2 online (free)*: sends the cut-out picture to Microsoft's free TRELLIS.2 demo on
-  Hugging Face and brings the shape back (~1-3 min), then does Make solid and delivery locally.
-  This is the one part that isn't local, because **the picture leaves the house**. Free GPU time is
-  limited per day; put a free Hugging Face token in `HF_TOKEN` for more. If the demo is busy or
-  the quota is used up, the job falls back to *Better* on the CPU and says so in its notes.
+- *Best: online*: sends the cut-out picture to a free demo on Hugging Face, brings the shape back
+  in about 1-3 minutes, then does smoothing, Make solid and delivery locally. It tries Microsoft's
+  TRELLIS.2 first. Free accounts can't use that one, because it books 360 s of GPU time and that
+  needs PRO. In practice it uses Tencent's Hunyuan3D-2.1 demo, a newer and bigger model than the
+  local one. This is the one part that isn't local: **the picture leaves the house**. Free GPU time
+  is limited per day; put a free Hugging Face token in `HF_TOKEN` for more. If both demos refuse,
+  the job falls back to *Better* on the CPU, and the job's notes say which model was used.
 
 The local ones run on the CPU at low priority. Switching takes effect on the next job.
 
