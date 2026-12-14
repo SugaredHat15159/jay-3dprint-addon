@@ -91,9 +91,14 @@ This is a rough guess for an i7-1185G7 (8 threads). It hasn't been measured yet.
 - Photo: about 3–8 minutes
 - Sketch mode: add a few minutes for the shading step
 
-The dashboard page has **Model**: *Fast* (Hunyuan3D-2mini Turbo, 0.6B) or *Better*
-(Hunyuan3D-2 Turbo, 1.1B, about twice as slow, ~5 GB extra download the first time). Both run on
-the CPU. Switching takes effect on the next job.
+The dashboard page has **Model**:
+- *Fast*: Hunyuan3D-2mini Turbo (0.6B), 5 steps.
+- *Better*: Hunyuan3D-2 Turbo (1.1B), 5 steps, about twice as slow, ~5 GB extra download the first time.
+- *Max quality*: Hunyuan3D-2 without the turbo shortcut. It uses 30 real steps, the finest mesh
+  detail (512), its own full-quality decoder, a finer solid rebuild and 20 shading steps for
+  sketches. That's roughly 30-60 min a model on Jay's CPU, and another ~5 GB download first time.
+
+All three run on the CPU at low priority. Switching takes effect on the next job.
 
 It also has **Detail** (octree 256 is fast, 384 is finer but slower) and
 **Steps** (5 is right for the Turbo model).

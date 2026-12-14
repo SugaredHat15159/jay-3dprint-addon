@@ -78,6 +78,10 @@ MODELS = {
              "subfolder": "hunyuan3d-dit-v2-mini-turbo", "note": "about 4-6 min a model"},
     "full": {"label": "Better (2.0, 1.1B)", "repo": "tencent/Hunyuan3D-2",
              "subfolder": "hunyuan3d-dit-v2-0-turbo", "note": "about 2x slower; first use downloads ~5 GB"},
+    # max-quality-v1: the full model without the turbo shortcut, many real steps, finest detail.
+    "max": {"label": "Max quality (2.0, 30 steps)", "repo": "tencent/Hunyuan3D-2",
+            "subfolder": "hunyuan3d-dit-v2-0", "note": "slowest, roughly 30-60 min a model; first use downloads ~5 GB",
+            "steps": 30, "octree": 512, "solid_res": 400, "sketch_steps": 20, "chunks": 20000},
 }
 _env_model = os.getenv("PRINT3D_MODEL", "")
 DEFAULT_MODEL = os.getenv("PRINT3D_MODEL_KEY") or ("full" if _env_model.rstrip("/").endswith("Hunyuan3D-2") else "mini")
@@ -411,7 +415,8 @@ def load_pipe(key=None):
             spec["repo"], subfolder=spec["subfolder"], use_safetensors=False,
             device="cpu", dtype=torch.float32)
         try:
-            p.enable_flashvdm(topk_mode="merge")     # much faster mesh decoding
+            # much faster mesh decoding; max keeps its own full-quality VAE instead of the turbo one
+            p.enable_flashvdm(topk_mode="merge", replace_vae=not spec.get("steps"))
         except Exception as e:
             log.warning("flashvdm unavailable (%s); using the standard decoder", e)
         p.to(device="cpu", dtype=torch.float32)       # flashvdm reloads the VAE in fp16; undo that
@@ -468,7 +473,9 @@ def sketch_to_picture(img, job):
     """Line art -> shaded picture using the imagegen addon's ControlNet-lineart endpoint."""
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "PNG")
-    qs = urllib.parse.urlencode({"prompt": SKETCH_PROMPT, "steps": 8})
+    with CFG_LOCK:
+        sk_steps = MODELS.get(CFG["model"], {}).get("sketch_steps", 8)
+    qs = urllib.parse.urlencode({"prompt": SKETCH_PROMPT, "steps": sk_steps})
     req = urllib.request.Request(f"{IMAGEGEN_BASE}/lineart?{qs}", data=buf.getvalue(), method="POST")
     req.add_header("Content-Type", "application/octet-stream")
     from PIL import Image
@@ -495,8 +502,10 @@ def run_shape(img_rgba, job, progress):
     with CFG_LOCK:
         job["model_key"] = CFG["model"]
     pipe = load_pipe(job["model_key"])
+    spec = MODELS[job["model_key"]]
     with CFG_LOCK:
-        steps, octree = CFG["steps"], CFG["octree"]
+        steps = spec.get("steps") or CFG["steps"]            # turbo models want ~5; max uses 30
+        octree = max(CFG["octree"], spec.get("octree", 0))
 
     def cb(i, t, outputs):
         if job.get("cancel"):
@@ -505,7 +514,7 @@ def run_shape(img_rgba, job, progress):
 
     with torch.no_grad():
         out = pipe(image=img_rgba, num_inference_steps=steps, octree_resolution=octree,
-                   num_chunks=8000, generator=torch.manual_seed(1234), output_type="trimesh",
+                   num_chunks=spec.get("chunks", 8000), generator=torch.manual_seed(1234), output_type="trimesh",
                    callback=cb, callback_steps=1, enable_pbar=False)
     mesh = out[0] if isinstance(out, (list, tuple)) else out
     if isinstance(mesh, (list, tuple)):
@@ -564,6 +573,7 @@ def process(job):
     with CFG_LOCK:
         max_faces, base_cut = CFG["max_faces"], CFG["base_cut"]
         solid, solid_res = CFG["solid"], CFG["solid_res"]
+        solid_res = max(solid_res, MODELS.get(job.get("model_key") or CFG["model"], {}).get("solid_res", 0))
     if solid:
         set_job(job, stage="making it one solid printable piece", progress=0.9)
     mesh, info = meshtools.prepare_for_print(raw, job["height_mm"], max_faces=max_faces, base_cut=base_cut,
