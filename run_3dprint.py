@@ -65,6 +65,13 @@ OUT_DIR = os.getenv("PRINT3D_OUT_DIR", "/app/data/out")
 KEEP_DAYS = float(os.getenv("PRINT3D_KEEP_DAYS", "14"))
 DEFAULT_PC = os.getenv("DEFAULT_PC", "laptop")
 IMAGEGEN_BASE = os.getenv("IMAGEGEN_BASE", "http://127.0.0.1:8137")
+# cutout-model-v1: background-removal models (rembg). "auto" = anime for sketch mode, general otherwise.
+CUTOUTS = {
+    "general": {"label": "General (u2net)", "session": "u2net"},
+    "anime": {"label": "Anime / drawings (isnet-anime)", "session": "isnet-anime"},
+    "best": {"label": "Best, slower (BiRefNet)", "session": "birefnet-general"},
+}
+
 # model-switch-v1: pick on the dashboard; switching takes effect on the next job
 MODELS = {
     "mini": {"label": "Fast (2mini, 0.6B)", "repo": "tencent/Hunyuan3D-2mini",
@@ -97,6 +104,7 @@ CFG = {
     "max_faces": int(os.getenv("PRINT3D_MAX_FACES", "200000")),
     "base_cut": float(os.getenv("PRINT3D_BASE_CUT", "0.015")),
     "remove_bg": True,
+    "cutout": os.getenv("PRINT3D_CUTOUT", "auto"),       # cutout-model-v1: auto | general | anime | best | off
     "model": DEFAULT_MODEL,
     "solid": os.getenv("PRINT3D_SOLID", "true").lower() in ("1", "true", "yes"),   # make-solid-v1
     "solid_res": int(os.getenv("PRINT3D_SOLID_RES", "320")),
@@ -127,6 +135,9 @@ def apply_config(patch, save=True):
                     pass
         if "remove_bg" in patch and patch["remove_bg"] is not None:
             CFG["remove_bg"] = bool(patch["remove_bg"])
+        if patch.get("cutout") in CUTOUTS or patch.get("cutout") in ("auto", "off"):
+            CFG["cutout"] = patch["cutout"]
+            CFG["remove_bg"] = patch["cutout"] != "off"
         if "solid" in patch and patch["solid"] is not None:
             CFG["solid"] = bool(patch["solid"])
         if patch.get("model") in MODELS:
@@ -146,6 +157,8 @@ def apply_config(patch, save=True):
 def config_snapshot():
     with CFG_LOCK:
         snap = dict(CFG)
+    snap["cutouts"] = [{"key": "auto", "label": "Auto (anime for sketches)"}] + \
+        [{"key": k, "label": v["label"]} for k, v in CUTOUTS.items()] + [{"key": "off", "label": "Off (picture is already cut out)"}]
     snap.update({"models": [{"key": k, "label": v["label"], "note": v["note"]} for k, v in MODELS.items()],
                  "model_label": "stub (test mode)" if STUB else MODELS[snap["model"]]["label"],
                  "loaded": _pipe_key, "threads": THREADS, "skill": SKILL, "pcs": online_pcs()})
@@ -372,7 +385,7 @@ _pipe = None
 _pipe_key = None              # which MODELS entry is resident
 _pipe_lock = threading.Lock()
 _last_used = 0.0
-_rembg = None
+_rembg = {}                   # cut-out model name -> rembg session
 _busy = threading.Event()
 
 
@@ -414,35 +427,41 @@ def unload_if_idle():
         return
     with _pipe_lock:
         _pipe, _pipe_key = None, None
-        _rembg = None
+        _rembg.clear()
     import gc
     gc.collect()
     log.info("Shape model unloaded after %d min idle (frees RAM)", UNLOAD_AFTER_S // 60)
     publish_state()
 
 
-def remove_background(img):
-    """RGBA cut-out. Keeps an existing alpha channel if the image already has one."""
-    global _rembg
-    from PIL import Image
+def remove_background(img, mode="photo"):
+    """RGBA cut-out. Keeps an existing alpha channel if the image already has one.
+    Returns (rgba, which cut-out model ran or None)."""
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
         a = rgba.getchannel("A")
         if a.getextrema()[0] < 200 and sum(a.histogram()[:128]) > 0.03 * a.width * a.height:
-            return rgba
+            return rgba, None
     rgb = img.convert("RGB")
     with CFG_LOCK:
-        do_bg = CFG["remove_bg"]
-    if not do_bg:
-        return rgb.convert("RGBA")
+        choice = CFG.get("cutout") or "auto"
+        if not CFG["remove_bg"]:
+            choice = "off"
+    if choice == "off":
+        return rgb.convert("RGBA"), None
+    if choice == "auto":
+        choice = "anime" if mode == "sketch" else "general"
+    name = CUTOUTS.get(choice, CUTOUTS["general"])["session"]
     try:
         from rembg import new_session, remove
-        if _rembg is None:
-            _rembg = new_session("u2net")
-        return remove(rgb, session=_rembg, bgcolor=[255, 255, 255, 0]).convert("RGBA")
+        if name not in _rembg:
+            log.info("loading cut-out model %s (first use downloads it)", name)
+            _rembg[name] = new_session(name)
+        out = remove(rgb, session=_rembg[name], bgcolor=[255, 255, 255, 0]).convert("RGBA")
+        return out, choice
     except Exception as e:
-        log.warning("background removal failed (%s); using the whole picture", e)
-        return rgb.convert("RGBA")
+        log.warning("background removal (%s) failed (%s); using the whole picture", name, e)
+        return rgb.convert("RGBA"), None
 
 
 def sketch_to_picture(img, job):
@@ -520,7 +539,9 @@ def process(job):
         raise Cancelled()
     base = 0.30 if sketch else 0.05
     set_job(job, stage="cutting out the background", progress=base)
-    rgba = remove_background(img)
+    rgba, cut = remove_background(img, job["mode"])
+    if cut:
+        notes.append(f"cut-out: {cut}")
     rgba.save(os.path.join(OUT_DIR, jid + "_cutout.png"))
     if job.get("cancel"):
         raise Cancelled()
